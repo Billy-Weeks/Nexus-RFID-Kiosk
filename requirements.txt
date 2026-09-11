@@ -4,3 +4,4 @@ jinja2
 supabase
 python-dotenv
 python-multipart
+itsdangerous
