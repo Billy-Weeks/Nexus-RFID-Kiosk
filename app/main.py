@@ -7,6 +7,7 @@ import signal ## Used to send signals (specifically "kill" signal)
 import io ## Wrapping file data to look like file from local machine
 import time ## Used to create delay for synchronization purposes
 import sys ## Used in logic to check if app is being ran as a bundled executable
+import subprocess ## Used to launch an independent process during Phoenix restart
 
 from datetime import datetime, timezone ## Used to stamp when an event began, for duplicate scan detection
 
@@ -952,11 +953,18 @@ SESSION_SECRET_KEY="{session_secret}"
     return RedirectResponse(url="/initialization", status_code=303)
 
 def phoenix():
-    ##  Function to restart the app after setup so that new .env variables can be used without user having to manually restart
-    
+    ##  Restart the app after setup in an independent PyInstaller process.
     time.sleep(1) ##  Delay to ensure response is sent before restart occurs
 
-    os.execv(sys.executable, [sys.executable] + sys.argv) ##  Restart the app using the same command that was used to start it originally
+    restart_env = os.environ.copy()
+    restart_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+    ##  sys.argv[0] is the executable/script name, so only pass additional arguments.
+    subprocess.Popen([sys.executable] + sys.argv[1:], env=restart_env)
+
+    ##  phoenix runs as a FastAPI background task/thread. sys.exit() would only
+    ##  exit that worker thread, so terminate the current server process here.
+    os._exit(0)
 
 @app.get("/sign_out")
 def sign_out(request: Request):
