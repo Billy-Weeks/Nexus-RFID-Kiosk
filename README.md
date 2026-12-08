@@ -124,6 +124,7 @@ Records timestamped check-in events.
 | `user_id` | `uuid` | Not Null, Foreign Key → `users.user_id` | References the specific user who scanned in. The foreign key is **required** &mdash; the analytics and archive views join attendance back to the member directory, and PostgREST rejects that join if the relationship is not declared. |
 | `scan_time` | `timestamptz` | Not Null | Auto-generated timestamp of the scan (defaults to `now()`). |
 | `event_name` | `text` | Nullable | The active event occurring during the scan. |
+| `event_date` | `date` | Nullable | The device-local calendar date on which the event began. Used for reporting and exports. |
 
 ### Table: `admin`
 Stores system administrators and their privileged physical credentials
@@ -163,6 +164,7 @@ create table public.attendance_log (
   user_id uuid not null,
   scan_time timestamp with time zone not null default now(),
   event_name text null,
+  event_date date null,
   constraint attendance_log_pkey primary key (log_id),
   -- Required: the analytics and archive views join attendance back to users.
   -- Without this foreign key the join is rejected outright (PostgREST PGRST200).
@@ -180,6 +182,22 @@ create table public.admin (
   constraint admin_nfc_id_key unique (nfc_id)
 );
 ```
+
+</details>
+
+<details>
+<summary><b>Upgrading an existing database (event dates)</b></summary>
+
+If `attendance_log` already exists, add the new reporting column with:
+
+```sql
+alter table public.attendance_log
+  add column if not exists event_date date null;
+```
+
+New events write the device-local event date when the event begins. Existing rows
+remain nullable so they can continue to be viewed; exports can use their scan date
+as a fallback until historical dates are reviewed.
 
 </details>
 

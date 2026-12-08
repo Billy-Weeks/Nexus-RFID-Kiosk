@@ -76,6 +76,7 @@ app.mount("/static", StaticFiles(directory=os.path.join(base_path, "static")), n
 def log_attendance(request: Request, user_id: str) -> str:
 
     event_name = request.session.get("event_name")
+    event_date = request.session.get("event_date")
 
     ##  No event set means there is nothing to attach attendance to.
     ##  The caller still succeeds, it just tells the user attendance wasn't recorded.
@@ -96,7 +97,14 @@ def log_attendance(request: Request, user_id: str) -> str:
         if already.execute().data:
             return "duplicate"
 
-        supabase.table('attendance_log').insert({"event_name": event_name, "user_id": user_id}).execute()
+        ## Store the event date on every attendance row. This deliberately records
+        ## the date when the event began, rather than the date of the individual
+        ## scan, so a late-night event cannot be split across two reporting dates.
+        ## The value is kept as an ISO date string (YYYY-MM-DD), which Supabase
+        ## accepts for a PostgreSQL `date` column and which Excel can sort naturally.
+        supabase.table('attendance_log').insert({"event_name": event_name,
+                                                 "event_date": event_date,
+                                                 "user_id": user_id}).execute()
 
     except Exception as error:
         print(f"[attendance] could not log user '{user_id}' for '{event_name}': {error}")
@@ -288,7 +296,14 @@ def post_event_name(request: Request, event_name: str = Form(...)):
         ##  Stamp when this event began. Duplicate detection looks for a previous scan
         ##  *since this moment*, so reusing an event name (a weekly meeting, say) starts
         ##  a fresh window instead of permanently blocking everyone who ever attended.
-        request.session["event_started_at"] = datetime.now(timezone.utc).isoformat()
+        started_at = datetime.now(timezone.utc)
+        request.session["event_started_at"] = started_at.isoformat()
+
+        ## Convert the UTC start instant to the device's local timezone before
+        ## taking the calendar date. That is intentional: the meeting date
+        ## should match what the officer sees on the kiosk, not Supabase's
+        ## server timezone or the UTC date.
+        request.session["event_date"] = started_at.astimezone().date().isoformat()
 
         return RedirectResponse(url="/scan", status_code=303)
 
@@ -418,6 +433,10 @@ def end_event(request: Request):
 
     ##  Clear the start stamp too, so the next event gets a fresh duplicate window
     request.session.pop("event_started_at", None)
+
+    ## The date belongs to the completed event, so remove it from the active
+    ## session along with the event name before the next event begins.
+    request.session.pop("event_date", None)
 
     return templates.TemplateResponse(request=request,
                                       name="end.html",
