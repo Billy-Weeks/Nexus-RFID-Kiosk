@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="/static/style.css">
+    <title>Export Attendance</title>
+</head>
+
+<body>
+    <div class="app-container">
+        <h1>Export Attendance</h1>
+        <p>Choose the date range for the completed events in your semester report.</p>
+
+        {% if error %}
+        <h2 class="error">{{ error }}</h2>
+        {% endif %}
+
+        <form action="/export" method="post" class="archive-form">
+            <label for="start-date">First event date:</label>
+            <input type="date" id="start-date" name="start_date" required value="{{ start_date or '' }}">
+
+            <label for="end-date">Last event date:</label>
+            <input type="date" id="end-date" name="end_date" required value="{{ end_date or '' }}">
+
+            <button type="submit" class="dash-btn">Download Excel Workbook</button>
+        </form>
+
+        <div class="button-stack">
+            <a href="/history" class="dash-btn">Return to Event Archive</a>
+            <a href="/admin_tools" class="dash-btn">Return to Tools</a>
+        </div>
+    </div>
+</body>
+</html>

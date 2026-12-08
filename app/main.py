@@ -8,13 +8,14 @@ import io ## Wrapping file data to look like file from local machine
 import time ## Used to create delay for synchronization purposes
 import sys ## Used in logic to check if app is being ran as a bundled executable
 import subprocess ## Used to launch an independent process during Phoenix restart
+import re ## Used to make database event names safe for Excel worksheet names
 
 from datetime import datetime, timezone ## Used to stamp when an event began, for duplicate scan detection
 
 from fastapi import FastAPI, Request, Form, BackgroundTasks ## FastAPI tools for creating app, handling requests, and form data
 from fastapi.templating import Jinja2Templates ## For reading HTML templates
 from fastapi.staticfiles import StaticFiles ## For taking care of static files like CSS
-from fastapi.responses import RedirectResponse ## For redirecting users to different pages
+from fastapi.responses import RedirectResponse, Response ## For redirects and generated file downloads
 from fastapi import File, UploadFile ## For handling CSV file uploads
 from starlette.middleware.sessions import SessionMiddleware ## Allows the app to uses "sessions" and remember information across different pages
 from supabase import create_client ## For connecting to Supabase
@@ -198,6 +199,158 @@ def past_event_names(current_event: str):
             event_set.add(event['event_name'])
 
     return sorted(event_set), None
+
+
+##  Helper for the semester workbook export.
+##  It intentionally reads the member relationship through Supabase rather than
+##  trusting values from the browser. The browser only supplies the date range;
+##  names and emails must always come from the database's current member record.
+def fetch_export_events(start_date: str, end_date: str, current_event: str):
+
+    try:
+        raw = supabase.table('attendance_log').select(
+            'event_name, event_date, scan_time, user_id, users(first_name, last_name, email)'
+        ##  Supabase's Python client exposes `not_` as a modifier for the
+        ##  following filter, so `not_.is_` means "event_name IS NOT NULL".
+        ).not_.is_('event_name', 'null').execute()
+
+    except Exception as error:
+        print(f"[export] attendance lookup failed: {error}")
+        return None, "Attendance data could not be loaded for export. Please see an officer."
+
+    ##  Group rows by event. The nested dictionary also removes accidental
+    ##  duplicate rows for the same member within an event before Excel is built.
+    grouped = {}
+
+    for data in raw.data:
+        event_name = data.get('event_name')
+
+        ##  An event currently in the session is still live. Excluding it keeps
+        ##  the export limited to completed events, even when a broad semester
+        ##  date range includes today's date.
+        if not event_name or event_name == current_event:
+            continue
+
+        ##  New rows have the event's device-local date. Older rows may not have
+        ##  event_date yet, so use their scan date as a compatibility fallback.
+        event_date = data.get('event_date')
+        if not event_date:
+            event_date = str(data.get('scan_time', ''))[:10]
+
+        if not event_date or not (start_date <= event_date <= end_date):
+            continue
+
+        member = data.get('users')
+        if not member:
+            ##  A deleted member cannot be safely represented in the report.
+            continue
+
+        event_key = (event_name, event_date)
+        grouped.setdefault(event_key, {})[data.get('user_id')] = {
+            'first_name': member.get('first_name', ''),
+            'last_name': member.get('last_name', ''),
+            'email': member.get('email', '')
+        }
+
+    return grouped, None
+
+
+##  Excel worksheet names have stricter rules than event names in the kiosk.
+##  This helper keeps the full event name inside the worksheet while making the
+##  tab itself valid and unique. Excel limits sheet names to 31 characters.
+def safe_sheet_name(event_name: str, used_names: set):
+    cleaned = re.sub(r'[\\/*?:\[\]]', '_', event_name).strip() or 'Event'
+    cleaned = cleaned[:31]
+    candidate = cleaned
+    number = 2
+
+    while candidate in used_names:
+        suffix = f"_{number}"
+        candidate = f"{cleaned[:31 - len(suffix)]}{suffix}"
+        number += 1
+
+    used_names.add(candidate)
+    return candidate
+
+
+##  Build the workbook in memory so the server does not leave temporary files
+##  containing member emails on the kiosk. The finished bytes are sent directly
+##  to the administrator's browser as a download.
+def build_attendance_workbook(grouped_events):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+
+    used_sheet_names = set()
+    summary = {}
+
+    for (event_name, event_date), members in sorted(grouped_events.items()):
+        worksheet = workbook.create_sheet(safe_sheet_name(event_name, used_sheet_names))
+
+        ##  The first two rows act as the requested report header. Keeping the
+        ##  full event name here means shortening a worksheet tab never loses data.
+        worksheet['A1'] = f"Event: {event_name}"
+        worksheet['A2'] = f"Date: {event_date}"
+        worksheet['A1'].font = Font(bold=True, size=14)
+        worksheet['A2'].font = Font(italic=True)
+
+        worksheet.append([])
+        worksheet.append(['First Name', 'Last Name', 'Email'])
+
+        for cell in worksheet[4]:
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill('solid', fgColor='1F4E78')
+
+        worksheet.freeze_panes = 'A5'
+        worksheet.auto_filter.ref = f"A4:C{max(4, len(members) + 4)}"
+
+        for user_id, member in sorted(members.items(), key=lambda item: (
+                item[1]['last_name'].lower(), item[1]['first_name'].lower())):
+            worksheet.append([member['first_name'], member['last_name'], member['email']])
+
+            ##  The summary is keyed by UUID, not display name. This prevents
+            ##  two members with the same name from being combined incorrectly.
+            summary.setdefault(user_id, {
+                'first_name': member['first_name'],
+                'last_name': member['last_name'],
+                'email': member['email'],
+                'events': set()
+            })['events'].add((event_name, event_date))
+
+        for column_number, width in enumerate([18, 18, 35], start=1):
+            worksheet.column_dimensions[get_column_letter(column_number)].width = width
+
+    ##  Create this sheet last so it is the final tab, as requested.
+    summary_sheet = workbook.create_sheet('Semester Summary')
+    summary_sheet['A1'] = 'Semester Attendance Summary'
+    summary_sheet['A1'].font = Font(bold=True, size=14)
+    summary_sheet.append([])
+    summary_sheet.append(['First Name', 'Last Name', 'Email', 'Events Attended'])
+
+    for cell in summary_sheet[3]:
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.fill = PatternFill('solid', fgColor='1F4E78')
+
+    for member in sorted(summary.values(), key=lambda item: (
+            item['last_name'].lower(), item['first_name'].lower())):
+        summary_sheet.append([
+            member['first_name'],
+            member['last_name'],
+            member['email'],
+            len(member['events'])
+        ])
+
+    summary_sheet.freeze_panes = 'A4'
+    summary_sheet.auto_filter.ref = f"A3:D{max(3, len(summary) + 3)}"
+    for column_number, width in enumerate([18, 18, 35, 18], start=1):
+        summary_sheet.column_dimensions[get_column_letter(column_number)].width = width
+
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 ##  Decorator for the root endpoint and then define
@@ -1169,4 +1322,68 @@ def post_history(request:Request, event: str = Form(...)):
                                                'event_name': event,
                                                'error': error or list_error,
                                                'attendance_count': len(event_data)})
+
+@app.get("/export")
+def get_export(request: Request):
+    ##  Export is an administrative action because the workbook contains member
+    ##  email addresses. Keep the same session guard used by the analytics pages.
+    if not request.session.get("is_admin"):
+        return RedirectResponse(url="/admin", status_code=303)
+
+    return templates.TemplateResponse(request=request,
+                                      name="export.html",
+                                      context={})
+
+@app.post("/export")
+def post_export(request: Request, start_date: str = Form(...), end_date: str = Form(...)):
+    ##  Validate the date strings server-side. HTML date inputs help the user,
+    ##  but they are still browser input and cannot be trusted on their own.
+    if not request.session.get("is_admin"):
+        return RedirectResponse(url="/admin", status_code=303)
+
+    try:
+        datetime.strptime(start_date, '%Y-%m-%d')
+        datetime.strptime(end_date, '%Y-%m-%d')
+    except ValueError:
+        return templates.TemplateResponse(request=request,
+                                          name="export.html",
+                                          context={'error': 'Please enter valid dates.',
+                                                   'start_date': start_date,
+                                                   'end_date': end_date})
+
+    if start_date > end_date:
+        return templates.TemplateResponse(request=request,
+                                          name="export.html",
+                                          context={'error': 'The first date must be on or before the last date.',
+                                                   'start_date': start_date,
+                                                   'end_date': end_date})
+
+    grouped_events, error = fetch_export_events(
+        start_date,
+        end_date,
+        request.session.get('event_name')
+    )
+
+    if error:
+        return templates.TemplateResponse(request=request,
+                                          name="export.html",
+                                          context={'error': error,
+                                                   'start_date': start_date,
+                                                   'end_date': end_date})
+
+    if not grouped_events:
+        return templates.TemplateResponse(request=request,
+                                          name="export.html",
+                                          context={'error': 'No completed attendance events were found in that date range.',
+                                                   'start_date': start_date,
+                                                   'end_date': end_date})
+
+    workbook_bytes = build_attendance_workbook(grouped_events)
+    filename = f"attendance_{start_date}_to_{end_date}.xlsx"
+
+    return Response(
+        content=workbook_bytes,
+        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': f'attachment; filename="{filename}"'}
+    )
 

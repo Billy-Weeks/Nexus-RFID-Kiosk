@@ -29,6 +29,7 @@ https://github.com/user-attachments/assets/b95fa574-d1e3-47b6-b3eb-73bdc5b81451
 * **Historical Event Archive** A dedicated analytics portal allowing administrators to query and review attendance records for any past event. It features a defensive-programmed UI that dynamically populates dropdown menus based on real database records.
 * **Card Flexibility** Kiosk now supports a wide variety of RFID/NFC card types, including School ID cards, allowing for clubs to be cost effective and use already issued School ID's as club check-in tool. Student identity is still protected as ONLY the card id is recorded and used to confirm membership.
 * **Attendance Counts** Analytics portal now includes a live count of total attendance for each event and historical events.
+* **Semester Excel Export** Administrators can export completed events within a date range into a multi-sheet Excel workbook, with one event per tab and a final summary of each member's total events attended.
 
 
 
@@ -92,6 +93,8 @@ While the application utilizes Supabase for cloud synchronization, it relies on 
 * `ADMIN_PASSWORD`: The secure credential required to access administrative functions.
 * `ESCAPE_PASSWORD`: The specific string (must begin with a letter) used to safely terminate the kiosk environment.
 * `SESSION_SECRET_KEY`: A 32-byte hex hash automatically generated per-session to encrypt local cookies and prevent cross-site request forgery.
+
+The semester workbook export uses the `openpyxl` package to create `.xlsx` files that can be opened directly in Microsoft Excel.
 
 ---
 
