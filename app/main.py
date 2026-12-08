@@ -203,9 +203,9 @@ def past_event_names(current_event: str):
 
 ##  Helper for the semester workbook export.
 ##  It intentionally reads the member relationship through Supabase rather than
-##  trusting values from the browser. The browser only supplies the date range;
-##  names and emails must always come from the database's current member record.
-def fetch_export_events(start_date: str, end_date: str, current_event: str):
+##  trusting values from the browser. The browser only supplies event choices;
+##  names, emails, and dates must always come from the database.
+def fetch_export_events(selected_events, current_event: str):
 
     try:
         raw = supabase.table('attendance_log').select(
@@ -231,13 +231,19 @@ def fetch_export_events(start_date: str, end_date: str, current_event: str):
         if not event_name or event_name == current_event:
             continue
 
+        ##  `None` means "all completed events". Otherwise the set came from
+        ##  the administrator's event checkboxes and limits the workbook to the
+        ##  requested meeting(s), without making anyone remember dates.
+        if selected_events is not None and event_name not in selected_events:
+            continue
+
         ##  New rows have the event's device-local date. Older rows may not have
         ##  event_date yet, so use their scan date as a compatibility fallback.
         event_date = data.get('event_date')
         if not event_date:
             event_date = str(data.get('scan_time', ''))[:10]
 
-        if not event_date or not (start_date <= event_date <= end_date):
+        if not event_date:
             continue
 
         member = data.get('users')
@@ -1330,56 +1336,48 @@ def get_export(request: Request):
     if not request.session.get("is_admin"):
         return RedirectResponse(url="/admin", status_code=303)
 
-    return templates.TemplateResponse(request=request,
-                                      name="export.html",
-                                      context={})
+    grouped_events, error = fetch_export_events(None, request.session.get('event_name'))
 
-@app.post("/export")
-def post_export(request: Request, start_date: str = Form(...), end_date: str = Form(...)):
-    ##  Validate the date strings server-side. HTML date inputs help the user,
-    ##  but they are still browser input and cannot be trusted on their own.
-    if not request.session.get("is_admin"):
-        return RedirectResponse(url="/admin", status_code=303)
-
-    try:
-        datetime.strptime(start_date, '%Y-%m-%d')
-        datetime.strptime(end_date, '%Y-%m-%d')
-    except ValueError:
-        return templates.TemplateResponse(request=request,
-                                          name="export.html",
-                                          context={'error': 'Please enter valid dates.',
-                                                   'start_date': start_date,
-                                                   'end_date': end_date})
-
-    if start_date > end_date:
-        return templates.TemplateResponse(request=request,
-                                          name="export.html",
-                                          context={'error': 'The first date must be on or before the last date.',
-                                                   'start_date': start_date,
-                                                   'end_date': end_date})
-
-    grouped_events, error = fetch_export_events(
-        start_date,
-        end_date,
-        request.session.get('event_name')
-    )
+    if request.query_params.get('error') == 'none':
+        error = 'No completed attendance events were selected or found.'
 
     if error:
         return templates.TemplateResponse(request=request,
                                           name="export.html",
-                                          context={'error': error,
-                                                   'start_date': start_date,
-                                                   'end_date': end_date})
+                                          context={'error': error})
+
+    ##  Build the list from actual attendance records. Each option displays the
+    ##  date already stored with that meeting, so the administrator never has to
+    ##  remember or manually enter the date.
+    event_options = [
+        {'name': event_name, 'date': event_date}
+        for event_name, event_date in sorted(grouped_events.keys(), key=lambda item: (item[1], item[0]))
+    ]
+
+    return templates.TemplateResponse(request=request,
+                                      name="export.html",
+                                      context={'event_options': event_options})
+
+@app.post("/export")
+def post_export(request: Request,
+                export_scope: str = Form(...),
+                selected_events: list[str] = Form(default=[])):
+    ##  Event names are submitted as values from the server-rendered checkbox
+    ##  list, but we still validate the selection against Supabase below.
+    if not request.session.get("is_admin"):
+        return RedirectResponse(url="/admin", status_code=303)
+
+    requested_events = None if export_scope == 'all' else set(selected_events)
+    grouped_events, error = fetch_export_events(requested_events, request.session.get('event_name'))
+
+    if error:
+        return RedirectResponse(url="/export", status_code=303)
 
     if not grouped_events:
-        return templates.TemplateResponse(request=request,
-                                          name="export.html",
-                                          context={'error': 'No completed attendance events were found in that date range.',
-                                                   'start_date': start_date,
-                                                   'end_date': end_date})
+        return RedirectResponse(url="/export?error=none", status_code=303)
 
     workbook_bytes = build_attendance_workbook(grouped_events)
-    filename = f"attendance_{start_date}_to_{end_date}.xlsx"
+    filename = 'attendance_all_events.xlsx' if requested_events is None else 'attendance_selected_events.xlsx'
 
     return Response(
         content=workbook_bytes,

@@ -10,21 +10,42 @@
 <body>
     <div class="app-container">
         <h1>Export Attendance</h1>
-        <p>Choose the date range for the completed events in your semester report.</p>
+        <p>Select one event or all completed events for the Excel workbook.</p>
 
         {% if error %}
         <h2 class="error">{{ error }}</h2>
         {% endif %}
 
-        <form action="/export" method="post" class="archive-form">
-            <label for="start-date">First event date:</label>
-            <input type="date" id="start-date" name="start_date" required value="{{ start_date or '' }}">
+        {% if event_options %}
+        <form action="/export" method="post" class="export-form">
+            <div class="export-options">
+                <label>
+                    <input type="radio" name="export_scope" value="all" checked>
+                    All completed events
+                </label>
 
-            <label for="end-date">Last event date:</label>
-            <input type="date" id="end-date" name="end_date" required value="{{ end_date or '' }}">
+                <label>
+                    <input type="radio" name="export_scope" value="selected">
+                    Selected event(s)
+                </label>
+            </div>
+
+            <div class="event-selection-list">
+                <h3>Completed Events</h3>
+                {% for event in event_options %}
+                <label class="event-selection-row">
+                    <input type="checkbox" name="selected_events" value="{{ event.name }}">
+                    <span>{{ event.name }}</span>
+                    <span class="event-date">{{ event.date }}</span>
+                </label>
+                {% endfor %}
+            </div>
 
             <button type="submit" class="dash-btn">Download Excel Workbook</button>
         </form>
+        {% elif not error %}
+        <h2>No Completed Events Available</h2>
+        {% endif %}
 
         <div class="button-stack">
             <a href="/history" class="dash-btn">Return to Event Archive</a>
